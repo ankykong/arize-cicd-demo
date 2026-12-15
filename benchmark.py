@@ -182,7 +182,7 @@ def fetch_ax_eval_results(experiment_global_id: str) -> pd.DataFrame:
 
 
 def evaluate_experiment_results(
-    experiment_df: pd.DataFrame, evaluators: list[dict], threshold: float = 0.8
+    experiment_df: pd.DataFrame, evaluators: list[dict], threshold: float = 0.1
 ):
     """
     Evaluate AX eval results DataFrame and determine success.
@@ -190,14 +190,17 @@ def evaluate_experiment_results(
     Args:
         experiment_df: DataFrame of experiment runs with AX eval score columns
         evaluators: evaluators from get_task_evaluators(); only their columns count
-        threshold: Minimum acceptable mean pass rate per evaluator (default: 0.8).
-            Scores of MINIMIZE evaluators are flipped (1 - score) first, so the
-            threshold always means "fraction of runs judged good".
+        threshold: Maximum acceptable failure rate per evaluator (default: 0.1).
+            An evaluator fails when its failure rate is GREATER than this. For
+            MINIMIZE evaluators (e.g. hallucination: factual=0 / hallucinated=1)
+            the failure rate is the raw mean score; MAXIMIZE scores are flipped
+            (1 - score) first, so the threshold always means "fraction of runs
+            judged bad".
 
     Returns:
         dict with keys:
             - success: bool indicating if all metrics passed threshold
-            - metrics: dict of metric_name -> mean_score
+            - metrics: dict of metric_name -> failure rate
             - details: human-readable summary
     """
     if experiment_df is None or experiment_df.empty:
@@ -219,13 +222,13 @@ def evaluate_experiment_results(
         scores = pd.to_numeric(experiment_df[col], errors="coerce").dropna()
         if scores.empty:
             continue
-        if directions[col] == "MINIMIZE":
+        if directions[col] != "MINIMIZE":
             scores = 1 - scores
-        mean_score = scores.mean()
-        metrics[col] = mean_score
-        passed = mean_score >= threshold
+        failure_rate = scores.mean()
+        metrics[col] = failure_rate
+        passed = failure_rate <= threshold
         status = "PASS" if passed else "FAIL"
-        details_parts.append(f"  {col}: {mean_score:.2%} [{status}]")
+        details_parts.append(f"  {col}: {failure_rate:.2%} failing [{status}]")
         if not passed:
             all_passed = False
 
@@ -233,7 +236,7 @@ def evaluate_experiment_results(
         # failing, so a failure is actionable instead of just a bare percentage.
         explanation_col = col[: -len(".score")] + ".explanation"
         if explanation_col in experiment_df.columns:
-            failing_rows = experiment_df.loc[scores.index][scores == 0]
+            failing_rows = experiment_df.loc[scores.index][scores == 1]
             for _, row in failing_rows.iterrows():
                 explanation = row.get(explanation_col)
                 if explanation:
@@ -251,7 +254,7 @@ def evaluate_experiment_results(
             "details": "No AX evaluation metrics found in experiment results"
         }
 
-    details = f"AX Evaluation Results (threshold: {threshold:.0%}):\n" + "\n".join(details_parts)
+    details = f"AX Evaluation Results (fail if > {threshold:.0%} failing):\n" + "\n".join(details_parts)
     if failing_explanations:
         details += "\n\nExplanations for failing examples:\n"
         for item in failing_explanations:
@@ -273,14 +276,14 @@ def determine_experiment_success(
     experiment_df: pd.DataFrame,
     experiment_id: str,
     evaluators: list[dict],
-    threshold: float = 0.8,
+    threshold: float = 0.1,
 ):
     """
     Evaluate AX eval results and exit with appropriate code for CI/CD.
 
     Exit codes:
-        0 - All metrics passed the threshold (success)
-        1 - One or more metrics failed the threshold (failure)
+        0 - Every metric's failure rate is at or below the threshold (success)
+        1 - One or more metrics' failure rate exceeds the threshold (failure)
     """
     print(f"\n{'='*60}")
     print("EVALUATING AX EVAL RESULTS FOR CI/CD")
@@ -297,9 +300,10 @@ def determine_experiment_success(
         with open(step_summary_path, "a") as f:
             f.write("### Hallucination Check Results\n\n")
             f.write(f"Experiment ID: `{experiment_id}`\n\n")
-            for metric, mean_score in result["metrics"].items():
-                status = "✅ PASS" if mean_score >= threshold else "❌ FAIL"
-                f.write(f"- `{metric}`: {mean_score:.2%} {status}\n")
+            f.write(f"Fails if more than {threshold:.0%} of runs are judged bad.\n\n")
+            for metric, failure_rate in result["metrics"].items():
+                status = "✅ PASS" if failure_rate <= threshold else "❌ FAIL"
+                f.write(f"- `{metric}`: {failure_rate:.2%} failing {status}\n")
             for item in result.get("failing_explanations", []):
                 f.write(
                     f"\n<details><summary>{item['metric']} — run {item['id']}</summary>\n\n"
@@ -313,7 +317,7 @@ def determine_experiment_success(
         print("CI/CD: Allowing merge/push")
         sys.exit(0)
     else:
-        print("STATUS: FAILURE - One or more metrics below threshold")
+        print("STATUS: FAILURE - One or more metrics above failure threshold")
         print("CI/CD: Blocking merge/push")
         sys.exit(1)
 
