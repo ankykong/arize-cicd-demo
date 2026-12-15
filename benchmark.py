@@ -24,7 +24,15 @@ POLL_TIMEOUT_SECONDS = int(os.getenv("ARIZE_EVAL_POLL_TIMEOUT", "900"))
 
 # v8 SDK client: accepts the same API keys as the `ax` CLI. The legacy
 # arize.experimental.datasets client rejects them with "auth-error: invalid token".
-arize_client = ArizeClient(api_key=os.getenv("ARIZE_API_KEY"))
+#
+# enable_caching=False: the SDK caches downloaded datasets to local parquet, but
+# this dataset carries duplicate column names (repeated annotation.* columns from
+# multiple annotators), which pyarrow refuses to write ("Duplicate column names
+# found"). CI runners are ephemeral, so the cache buys nothing here anyway.
+arize_client = ArizeClient(
+    api_key=os.getenv("ARIZE_API_KEY"),
+    enable_caching=False,
+)
 
 client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 
