@@ -19,8 +19,9 @@ jobs:
       ARIZE_SPACE_ID: ${{ secrets.ARIZE_SPACE_ID }}
       ARIZE_API_KEY: ${{ secrets.ARIZE_API_KEY }}
       ARIZE_DATASET_ID: ${{ secrets.ARIZE_DATASET_ID }}
-      # AX-hosted evaluation task that scores benchmark experiments server-side
-      ARIZE_EVAL_TASK_ID: T25saW5lVGFzazozMjMzODpsVmFt
+      # AX-hosted evaluation task ("2026-12-15-105544") that scores benchmark
+      # experiments server-side with the "hallucination - dataset of hallucinations" evaluator
+      ARIZE_EVAL_TASK_ID: T25saW5lVGFzazo2NjY4OTpjNmQr
 
     steps:
     - name: Checkout repository
