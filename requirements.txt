@@ -18,15 +18,15 @@ pydantic-settings==2.10.1
 tenacity==9.1.2
 
 # Instrumentation and monitoring
-arize
+arize>=8.0.0
 arize-phoenix==11.8.0
 arize-phoenix-evals<2.0.0
 arize-phoenix-otel==0.12.1
 openinference-instrumentation-llama-index==4.3.1
 openinference-instrumentation-openai==0.1.30
-opentelemetry-sdk==1.35.0
-opentelemetry-exporter-otlp-proto-http==1.35.0
-opentelemetry-exporter-otlp-proto-grpc==1.35.0
+opentelemetry-sdk>=1.38.0
+opentelemetry-exporter-otlp-proto-http>=1.38.0
+opentelemetry-exporter-otlp-proto-grpc>=1.38.0
 
 # Web API (if needed)
 fastapi==0.116.1

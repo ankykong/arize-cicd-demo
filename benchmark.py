@@ -8,7 +8,7 @@ from datetime import datetime
 
 import pandas as pd
 from openai import OpenAI
-from arize.experimental.datasets import ArizeDatasetsClient
+from arize import ArizeClient
 
 import dotenv
 dotenv.load_dotenv()
@@ -22,10 +22,9 @@ EVAL_TASK_ID = os.getenv("ARIZE_EVAL_TASK_ID", "T25saW5lVGFzazozMjMzODpsVmFt")
 POLL_INTERVAL_SECONDS = int(os.getenv("ARIZE_EVAL_POLL_INTERVAL", "10"))
 POLL_TIMEOUT_SECONDS = int(os.getenv("ARIZE_EVAL_POLL_TIMEOUT", "900"))
 
-arize_client = ArizeDatasetsClient(api_key=os.getenv("ARIZE_API_KEY"))
-
-# Get the current dataset version
-dataset = arize_client.get_dataset(space_id=SPACE_ID, dataset_id=DATASET_ID)
+# v8 SDK client: accepts the same API keys as the `ax` CLI. The legacy
+# arize.experimental.datasets client rejects them with "auth-error: invalid token".
+arize_client = ArizeClient(api_key=os.getenv("ARIZE_API_KEY"))
 
 client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 
@@ -33,9 +32,9 @@ client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 def task(dataset_row) -> str:
     from prompts.rag_prompt import RAG_PROMPT
     print("running task")
-    prompt_vars = json.loads(
-        dataset_row["attributes.llm.prompt_template.variables"]
-    )
+    prompt_vars = dataset_row["attributes.llm.prompt_template.variables"]
+    if isinstance(prompt_vars, str):
+        prompt_vars = json.loads(prompt_vars)
 
     formatted_prompt = RAG_PROMPT.format(**prompt_vars)
 
@@ -281,12 +280,15 @@ def main():
 
     # Step 1: run the task over the dataset. Evals are NOT run locally - they run
     # server-side on AX via the evaluation task below.
-    experiment_id, _ = arize_client.run_experiment(
-        space_id=SPACE_ID,
-        dataset_id=DATASET_ID,
+    experiment, _ = arize_client.experiments.run(
+        name=experiment_name,
+        dataset=DATASET_ID,
+        space=SPACE_ID,
         task=run_task,
-        experiment_name=experiment_name,
     )
+    if experiment is None or not experiment.id:
+        raise RuntimeError("Experiment run did not return a created experiment")
+    experiment_id = experiment.id
     print(f"\nExperiment created: {experiment_id} ({experiment_name})")
 
     # Step 2: run the hallucination eval through AX against the new experiment.
