@@ -15,9 +15,11 @@ dotenv.load_dotenv()
 
 SPACE_ID = os.getenv("ARIZE_SPACE_ID")
 DATASET_ID = os.getenv("ARIZE_DATASET_ID")
-# AX-hosted evaluation task ("CI RAG Benchmark Hallucination Eval") that runs the
-# "CI RAG Hallucination" LLM-as-judge evaluator against experiment runs.
-EVAL_TASK_ID = os.getenv("ARIZE_EVAL_TASK_ID", "T25saW5lVGFzazozMjMzODpsVmFt")
+# AX-hosted evaluation task ("2026-12-15-105544") that runs the
+# "hallucination - dataset of hallucinations" LLM-as-judge evaluator against
+# experiment runs. It maps query/context_1-3 from the prompt template variables
+# and scores factual=0 / hallucinated=1 (direction MINIMIZE).
+EVAL_TASK_ID = os.getenv("ARIZE_EVAL_TASK_ID", "T25saW5lVGFzazo2NjY4OTpjNmQr")
 
 POLL_INTERVAL_SECONDS = int(os.getenv("ARIZE_EVAL_POLL_INTERVAL", "10"))
 POLL_TIMEOUT_SECONDS = int(os.getenv("ARIZE_EVAL_POLL_TIMEOUT", "900"))
@@ -135,6 +137,29 @@ def wait_for_ax_eval(run_id: str) -> dict:
         time.sleep(POLL_INTERVAL_SECONDS)
 
 
+def get_task_evaluators() -> list[dict]:
+    """Return name + direction for each evaluator attached to the AX eval task.
+
+    Experiment exports also carry eval columns from any other task that ever
+    scored this dataset, so only these evaluators' columns are used to gate CI.
+    The direction matters: e.g. the hallucination evaluator scores
+    factual=0 / hallucinated=1 and is MINIMIZE, so lower is better."""
+    task_def = ax_json("tasks", "get", EVAL_TASK_ID)
+    evaluators = []
+    for ev in task_def.get("evaluators", []):
+        detail = ax_json("evaluators", "get", ev["evaluator_id"])
+        config = (detail.get("version") or {}).get("template_config") or {}
+        evaluators.append({
+            "name": ev.get("evaluator_name") or detail.get("name"),
+            "direction": (config.get("direction") or "MAXIMIZE").upper(),
+        })
+    if not evaluators:
+        raise RuntimeError(f"AX eval task {EVAL_TASK_ID} has no evaluators")
+    print("Gating on AX evaluators: " + ", ".join(
+        f"{e['name']} ({e['direction']})" for e in evaluators))
+    return evaluators
+
+
 def fetch_ax_eval_results(experiment_global_id: str) -> pd.DataFrame:
     """Export the experiment runs (now annotated with AX eval scores) as a DataFrame."""
     cmd = [
@@ -156,13 +181,18 @@ def fetch_ax_eval_results(experiment_global_id: str) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def evaluate_experiment_results(experiment_df: pd.DataFrame, threshold: float = 0.8):
+def evaluate_experiment_results(
+    experiment_df: pd.DataFrame, evaluators: list[dict], threshold: float = 0.8
+):
     """
     Evaluate AX eval results DataFrame and determine success.
 
     Args:
         experiment_df: DataFrame of experiment runs with AX eval score columns
-        threshold: Minimum acceptable mean score for evaluators (default: 0.8)
+        evaluators: evaluators from get_task_evaluators(); only their columns count
+        threshold: Minimum acceptable mean pass rate per evaluator (default: 0.8).
+            Scores of MINIMIZE evaluators are flipped (1 - score) first, so the
+            threshold always means "fraction of runs judged good".
 
     Returns:
         dict with keys:
@@ -177,10 +207,8 @@ def evaluate_experiment_results(experiment_df: pd.DataFrame, threshold: float = 
             "details": "Failed to retrieve experiment results or no results found"
         }
 
-    score_columns = [
-        col for col in experiment_df.columns
-        if col.startswith("eval.") and col.endswith(".score")
-    ]
+    directions = {f"eval.{e['name']}.score": e["direction"] for e in evaluators}
+    score_columns = [col for col in directions if col in experiment_df.columns]
 
     metrics = {}
     all_passed = True
@@ -191,6 +219,8 @@ def evaluate_experiment_results(experiment_df: pd.DataFrame, threshold: float = 
         scores = pd.to_numeric(experiment_df[col], errors="coerce").dropna()
         if scores.empty:
             continue
+        if directions[col] == "MINIMIZE":
+            scores = 1 - scores
         mean_score = scores.mean()
         metrics[col] = mean_score
         passed = mean_score >= threshold
@@ -239,7 +269,12 @@ def evaluate_experiment_results(experiment_df: pd.DataFrame, threshold: float = 
     }
 
 
-def determine_experiment_success(experiment_df: pd.DataFrame, experiment_id: str, threshold: float = 0.8):
+def determine_experiment_success(
+    experiment_df: pd.DataFrame,
+    experiment_id: str,
+    evaluators: list[dict],
+    threshold: float = 0.8,
+):
     """
     Evaluate AX eval results and exit with appropriate code for CI/CD.
 
@@ -252,7 +287,7 @@ def determine_experiment_success(experiment_df: pd.DataFrame, experiment_id: str
     print(f"Experiment ID: {experiment_id}")
     print(f"{'='*60}")
 
-    result = evaluate_experiment_results(experiment_df, threshold)
+    result = evaluate_experiment_results(experiment_df, evaluators, threshold)
 
     print(result["details"])
     print(f"{'='*60}")
@@ -301,6 +336,7 @@ def main():
 
     # Step 2: run the hallucination eval through AX against the new experiment.
     experiment_global_id = resolve_experiment_global_id(experiment_id, experiment_name)
+    evaluators = get_task_evaluators()
     run_id = trigger_ax_eval(experiment_global_id)
 
     # Step 3: wait (poll + sleep) for the AX eval results to come in.
@@ -308,7 +344,7 @@ def main():
 
     # Step 4: pull the AX eval scores and gate the benchmark on them.
     results_df = fetch_ax_eval_results(experiment_global_id)
-    determine_experiment_success(results_df, experiment_global_id)
+    determine_experiment_success(results_df, experiment_global_id, evaluators)
 
 
 if __name__ == "__main__":
