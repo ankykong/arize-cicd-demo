@@ -20,7 +20,7 @@ For each rotation:
 1. **Rotate**: The next prompt variant is written to `prompts/rag_prompt.py`
 2. **Benchmark**: The prompt is evaluated against a test dataset using Arize's experiment framework
 3. **Evaluate**: A hallucination evaluator checks if responses are factual vs hallucinated
-4. **Gate**: If the evaluation passes (≥80% factual), the changes are pushed. If it fails, the push is blocked.
+4. **Gate**: If the evaluation passes (no more than 10% of responses hallucinated), the changes are pushed. If it fails, the push is blocked.
 
 ### Evaluation Pipeline
 
@@ -28,8 +28,8 @@ The benchmark (`benchmark.py`) runs an experiment that:
 - Fetches test cases from an Arize dataset
 - Runs each test case through the current prompt using GPT-4o-mini
 - Evaluates each response for hallucinations using an LLM judge
-- Calculates the mean score across all test cases
-- Exits with code 0 (pass) or 1 (fail) based on threshold
+- Calculates the hallucination rate (mean score, hallucinated=1) across all test cases
+- Exits with code 1 (fail) if more than 10% of responses are hallucinated, otherwise 0 (pass)
 
 All experiment results are automatically logged to **Arize AX** for observability.
 
@@ -67,10 +67,10 @@ When the benchmark detects a prompt that produces too many hallucinations:
 EVALUATING EXPERIMENT RESULTS FOR CI/CD
 Experiment ID: abc123
 ============================================================
-Experiment Results (threshold: 80%):
-  eval.hallucination_eval.score: 45.00% [FAIL]
+AX Evaluation Results (fail if > 10% failing):
+  eval.hallucination_eval.score: 55.00% failing [FAIL]
 ============================================================
-STATUS: FAILURE - One or more metrics below threshold
+STATUS: FAILURE - One or more metrics above failure threshold
 CI/CD: Blocking merge/push
 ```
 
